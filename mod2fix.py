@@ -4,15 +4,15 @@ mod2fix - Minecraft Mod Error Analyzer & Dependency Resolver
 Diagnose mod crashes, check dependencies, and get direct download links
 """
 
+import argparse
+import json
 import re
 import sys
-import json
 import zipfile
+from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
-from dataclasses import dataclass, asdict
-from collections import defaultdict
-import argparse
 
 try:
     import requests
@@ -22,11 +22,17 @@ except ImportError:
     print("⚠️  'requests' not installed. Online features disabled.")
 
 try:
-    import tomli
-    TOMLI_AVAILABLE = True
+    import tomllib as toml_parser
+
+    TOML_AVAILABLE = True
 except ImportError:
-    TOMLI_AVAILABLE = False
-    print("⚠️  'tomli' not installed. Some Forge mods may not be readable.")
+    try:
+        import tomli as toml_parser
+
+        TOML_AVAILABLE = True
+    except ImportError:
+        TOML_AVAILABLE = False
+        print("⚠️  'tomli' not installed. Some Forge mods may not be readable.")
 
 __version__ = "1.0.0"
 
@@ -222,8 +228,8 @@ class DependencyChecker:
                     with zip_file.open('META-INF/mods.toml') as f:
                         content = f.read().decode('utf-8')
                         
-                    if TOMLI_AVAILABLE:
-                        data = tomli.loads(content)
+                    if TOML_AVAILABLE:
+                        data = toml_parser.loads(content)
                     else:
                         return self._parse_forge_toml_manual(content, jar_path)
                     
@@ -326,6 +332,28 @@ class DependencyChecker:
             return ['*']
         versions = re.findall(r'\d+\.\d+(?:\.\d+)?', str(version_str))
         return versions if versions else ['*']
+
+    def _detect_loader_type(self, loader_count: Dict[str, int]) -> Optional[str]:
+        """
+        Pick the primary loader only when there is a clear winner.
+
+        Mixed packs with equal Fabric/Forge counts are treated as unknown
+        to avoid confidently returning the wrong loader.
+        """
+        if not loader_count:
+            return None
+
+        highest_count = max(loader_count.values())
+        if highest_count == 0:
+            return None
+
+        top_loaders = [
+            loader for loader, count in loader_count.items() if count == highest_count
+        ]
+        if len(top_loaders) != 1:
+            return None
+
+        return top_loaders[0]
     
     def scan_mods_folder(self, folder_path: Path) -> List[ModInfo]:
         """Scan mods folder"""
@@ -354,7 +382,7 @@ class DependencyChecker:
                         mc_version_count[v] += 1
         
         # Detect most common loader and MC version
-        self.loader_type = max(loader_count, key=lambda k: loader_count[k]) if mods else None
+        self.loader_type = self._detect_loader_type(loader_count)
         self.minecraft_version = max(mc_version_count, key=lambda v: mc_version_count[v]) if mc_version_count else None
         
         if self.minecraft_version:
@@ -452,7 +480,7 @@ class ModErrorAnalyzer:
             'mixin_error': {
                 'patterns': [
                     r"Mixin.*?failed.*?(\S+)",
-                    r"ERROR.*?Mixin.*?```math(\S+)```",
+                    r"ERROR.*?Mixin.*?(\S+)",
                 ],
                 'reason': 'Mixin conflict',
                 'solution': 'Mod incompatibility - check for conflicting mods'
@@ -602,7 +630,7 @@ Examples:
     
     if not REQUESTS_AVAILABLE:
         print("\n⚠️  Install 'requests' for online features: pip install requests")
-    if not TOMLI_AVAILABLE:
+    if not TOML_AVAILABLE:
         print("\n⚠️  Install 'tomli' for Forge mod support: pip install tomli")
     
     analyzer = ModErrorAnalyzer()

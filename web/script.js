@@ -71,72 +71,149 @@ document.getElementById('scan-btn').addEventListener('click', () => {
 });
 
 // Analysis function
-function analyzeLog(logContent) {
+async function analyzeLog(logContent) {
     showLoading(true);
-    
-    // Simulate API call - in production, this would call your Python backend
-    setTimeout(() => {
-        const results = parseLogContent(logContent);
-        displayResults(results);
+
+    try {
+        const response = await fetch('/api/analyze', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ log_content: logContent })
+        });
+
+        const payload = await response.json();
+        if (!response.ok || !payload.success) {
+            throw new Error(payload.error || 'Backend analysis failed');
+        }
+
+        displayResults(normalizeAnalyzeResults(payload));
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        alert(`Failed to analyze log: ${message}`);
+    } finally {
         showLoading(false);
-    }, 1500);
+    }
 }
 
-// Parse log content (simplified - in production use Python backend)
-function parseLogContent(content) {
-    const results = {
-        errors: [],
+function normalizeAnalyzeResults(payload) {
+    const issues = Array.isArray(payload.issues) ? payload.issues : [];
+    return {
+        errors: issues.map((issue) => ({
+            type: formatErrorType(issue.error_type || 'unknown'),
+            mod: issue.mod_name || 'Unknown',
+            reason: issue.reason || 'Unknown issue',
+            solution: issue.solution || 'No automatic fix available',
+            context: issue.context || ''
+        })),
         missingDeps: [],
-        mcVersion: extractMCVersion(content),
-        loader: extractLoader(content)
+        mcVersion: 'Unknown',
+        loader: 'Unknown'
     };
-    
-    // Detect missing dependencies
-    const depRegex = /(?:Mod|mod) (\S+) requires (\S+)/gi;
-    let match;
-    while ((match = depRegex.exec(content)) !== null) {
-        results.missingDeps.push({
-            mod: match[1],
-            required: match[2],
-            // Mock data - real implementation would fetch from API
-            downloadInfo: {
-                name: match[2],
-                pageUrl: `https://modrinth.com/mod/${match[2]}`,
-                versionUrl: `https://modrinth.com/mod/${match[2]}/version/latest`,
-                downloadUrl: `https://cdn.modrinth.com/data/${match[2]}/versions/latest.jar`
-            }
-        });
-    }
-    
-    // Detect other errors
-    if (content.includes('ClassNotFoundException')) {
-        results.errors.push({
-            type: 'Missing Class',
-            reason: 'Missing dependency or corrupted mod',
-            solution: 'Reinstall the mod or check for missing dependencies'
-        });
-    }
-    
-    if (content.includes('Mixin')) {
-        results.errors.push({
-            type: 'Mixin Conflict',
-            reason: 'Incompatible mods modifying the same code',
-            solution: 'Remove conflicting mods one by one to identify the issue'
-        });
-    }
-    
-    return results;
 }
 
-function extractMCVersion(content) {
-    const match = content.match(/Minecraft\s+(\d+\.\d+(?:\.\d+)?)/i);
-    return match ? match[1] : 'Unknown';
+function normalizeScanResults(payload) {
+    const missingDeps = [];
+    const missingData = payload.missing_dependencies || {};
+
+    Object.entries(missingData).forEach(([modId, deps]) => {
+        const depList = Array.isArray(deps) ? deps : [];
+        depList.forEach((dep) => {
+            const info = dep.download_info || null;
+            missingDeps.push({
+                mod: modId,
+                required: dep.id || 'unknown',
+                downloadInfo: info
+                    ? {
+                          name: info.name || dep.id || 'unknown',
+                          pageUrl: info.page_url || null,
+                          versionUrl: info.version_url || null,
+                          downloadUrl: info.download_url || null
+                      }
+                    : null
+            });
+        });
+    });
+
+    return {
+        errors: [],
+        missingDeps,
+        mcVersion: payload.minecraft_version || 'Unknown',
+        loader: payload.loader ? payload.loader.toUpperCase() : 'Unknown'
+    };
 }
 
-function extractLoader(content) {
-    if (content.toLowerCase().includes('fabric')) return 'Fabric';
-    if (content.toLowerCase().includes('forge')) return 'Forge';
-    return 'Unknown';
+function formatErrorType(errorType) {
+    return String(errorType)
+        .split('_')
+        .filter(Boolean)
+        .map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`)
+        .join(' ');
+}
+
+function escapeHtml(value) {
+    return String(value)
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#039;');
+}
+
+function safeExternalUrl(url) {
+    if (typeof url !== 'string') {
+        return null;
+    }
+
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+        return url;
+    }
+
+    return null;
+}
+
+function renderDownloadLinks(downloadInfo, mcVersion) {
+    if (!downloadInfo) {
+        return '';
+    }
+
+    const links = [];
+    const pageUrl = safeExternalUrl(downloadInfo.pageUrl);
+    const versionUrl = safeExternalUrl(downloadInfo.versionUrl);
+    const downloadUrl = safeExternalUrl(downloadInfo.downloadUrl);
+
+    if (pageUrl) {
+        links.push(`
+            <a href="${escapeHtml(pageUrl)}" target="_blank" rel="noopener noreferrer" class="download-link">
+                🔗 Mod Page
+            </a>
+        `);
+    }
+    if (versionUrl) {
+        links.push(`
+            <a href="${escapeHtml(versionUrl)}" target="_blank" rel="noopener noreferrer" class="download-link">
+                📦 Version for ${escapeHtml(mcVersion)}
+            </a>
+        `);
+    }
+    if (downloadUrl) {
+        links.push(`
+            <a href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer" class="download-link">
+                📥 Direct Download
+            </a>
+        `);
+    }
+
+    if (links.length === 0) {
+        return '';
+    }
+
+    return `
+        <div style="margin-top: 15px;">
+            ${links.join('')}
+        </div>
+    `;
 }
 
 // Display results
@@ -150,8 +227,8 @@ function displayResults(results) {
     html += `
         <div class="success-card">
             <h3>🎮 Detected Configuration</h3>
-            <p><strong>Minecraft Version:</strong> ${results.mcVersion}</p>
-            <p><strong>Mod Loader:</strong> ${results.loader}</p>
+            <p><strong>Minecraft Version:</strong> ${escapeHtml(results.mcVersion)}</p>
+            <p><strong>Mod Loader:</strong> ${escapeHtml(results.loader)}</p>
         </div>
     `;
     
@@ -161,21 +238,9 @@ function displayResults(results) {
         results.missingDeps.forEach(dep => {
             html += `
                 <div class="dependency-card">
-                    <div class="mod-name">❌ ${dep.required}</div>
-                    <p>Required by: <strong>${dep.mod}</strong></p>
-                    ${dep.downloadInfo ? `
-                        <div style="margin-top: 15px;">
-                            <a href="${dep.downloadInfo.pageUrl}" target="_blank" class="download-link">
-                                🔗 Mod Page
-                            </a>
-                            <a href="${dep.downloadInfo.versionUrl}" target="_blank" class="download-link">
-                                📦 Version for ${results.mcVersion}
-                            </a>
-                            <a href="${dep.downloadInfo.downloadUrl}" target="_blank" class="download-link">
-                                📥 Direct Download
-                            </a>
-                        </div>
-                    ` : ''}
+                    <div class="mod-name">❌ ${escapeHtml(dep.required)}</div>
+                    <p>Required by: <strong>${escapeHtml(dep.mod)}</strong></p>
+                    ${renderDownloadLinks(dep.downloadInfo, results.mcVersion)}
                 </div>
             `;
         });
@@ -187,9 +252,10 @@ function displayResults(results) {
         results.errors.forEach(error => {
             html += `
                 <div class="error-card">
-                    <div class="mod-name">❌ ${error.type}</div>
-                    <p><strong>Reason:</strong> ${error.reason}</p>
-                    <p><strong>Solution:</strong> ${error.solution}</p>
+                    <div class="mod-name">❌ ${escapeHtml(error.type)}</div>
+                    <p><strong>Mod:</strong> ${escapeHtml(error.mod || 'Unknown')}</p>
+                    <p><strong>Reason:</strong> ${escapeHtml(error.reason)}</p>
+                    <p><strong>Solution:</strong> ${escapeHtml(error.solution)}</p>
                 </div>
             `;
         });
@@ -215,12 +281,36 @@ function showLoading(show) {
 }
 
 // Scan mods folder
-function scanModsFolder(files) {
+async function scanModsFolder(files) {
     showLoading(true);
-    
-    // In production, send files to Python backend for processing
-    setTimeout(() => {
-        alert('Mods folder scanning would be implemented with backend API');
+
+    try {
+        const formData = new FormData();
+        Array.from(files).forEach((file) => {
+            if (file.name.toLowerCase().endsWith('.jar')) {
+                formData.append('mods', file, file.name);
+            }
+        });
+
+        if (!formData.has('mods')) {
+            throw new Error('Please select at least one .jar file');
+        }
+
+        const response = await fetch('/api/scan-mods', {
+            method: 'POST',
+            body: formData
+        });
+
+        const payload = await response.json();
+        if (!response.ok || !payload.success) {
+            throw new Error(payload.error || 'Backend dependency scan failed');
+        }
+
+        displayResults(normalizeScanResults(payload));
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        alert(`Failed to scan mods: ${message}`);
+    } finally {
         showLoading(false);
-    }, 1000);
+    }
 }
