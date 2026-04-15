@@ -1,23 +1,35 @@
-from flask import Flask, request, jsonify
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+
+from flask import Flask, jsonify, request
+
 try:
     from flask_cors import CORS
 except Exception:
     # Fallback no-op CORS if flask_cors is not installed
     def CORS(app, *args, **kwargs):
         return app
-import tempfile
-from pathlib import Path
-from dataclasses import asdict
+
 import mod2fix
 
 app = Flask(__name__)
 CORS(app)
+MAX_LOG_LENGTH = 2_000_000
 
 @app.route('/api/analyze', methods=['POST'])
 def analyze_log():
     """Analyze crash log"""
-    data = request.get_json(silent=True) or {}
-    log_content = data.get('log_content', '')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Invalid JSON payload'}), 400
+
+    log_content = data.get('log_content')
+    if not isinstance(log_content, str) or not log_content.strip():
+        return jsonify({'success': False, 'error': 'log_content is required'}), 400
+
+    if len(log_content) > MAX_LOG_LENGTH:
+        return jsonify({'success': False, 'error': 'log_content is too large'}), 413
     
     analyzer = mod2fix.ModErrorAnalyzer()
     issues = analyzer.analyze_log(log_content)
@@ -32,15 +44,21 @@ def scan_mods():
     """Scan mods folder"""
     # Handle uploaded mod files
     files = request.files.getlist('mods')
+    jar_files = [
+        file for file in files if (getattr(file, 'filename', '') or '').lower().endswith('.jar')
+    ]
+    if not jar_files:
+        return jsonify({'success': False, 'error': 'No .jar files uploaded'}), 400
     
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)
         
         # Save uploaded files
-        for file in files:
-            filename = getattr(file, 'filename', '') or ''
-            if filename.lower().endswith('.jar'):
-                file.save(tmp_path/filename)
+        for file in jar_files:
+            raw_filename = getattr(file, 'filename', '') or ''
+            filename = Path(raw_filename).name
+            if filename:
+                file.save(tmp_path / filename)
         
         # Scan
         dep_checker = mod2fix.DependencyChecker()
@@ -56,4 +74,4 @@ def scan_mods():
         })
 
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    app.run(debug=False, port=5000)
